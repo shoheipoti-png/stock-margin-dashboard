@@ -2,28 +2,70 @@ name: JPX Data Update
 
 on:
   workflow_dispatch: # cron-job.org からの外部トリガーおよび手動実行専用
+    inputs:
+      dry_run:
+        description: '検証のみ実行（Parquet/Sheetsへ書き込まない）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
 
 jobs:
   update-data:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Install dependencies
+      - name: Install batch dependencies
         run: |
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip
+          pip install -r requirements-batch.txt
 
-      - name: Run data update script
+      # Step 1: 主処理（JPX PDFを1回だけ取得→当年Parquet更新＋バックアップCSV出力）
+      - name: Update margin Parquet (Primary)
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python -m jobs.update_margin --dry-run
+          else
+            python -m jobs.update_margin --output-dir dist_parquet --export-backup /tmp/today_margin.csv
+          fi
+
+      - name: Upload margin Parquet to GitHub Releases
+        if: ${{ inputs.dry_run != true && inputs.dry_run != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view margin-data >/dev/null 2>&1; then
+            gh release create margin-data \
+              --title "JPX Margin Data (Parquet)" \
+              --notes "Automated daily JPX margin balance Parquet storage (shares & value)."
+          fi
+          gh release upload margin-data dist_parquet/*.parquet --clobber
+
+      # Step 2: 保険（JPXへ再アクセスせずCSVから既存Sheetsを更新／障害時でも主処理は維持）
+      - name: Backup margin shares to Google Sheets
+        if: ${{ inputs.dry_run != true && inputs.dry_run != 'true' }}
+        continue-on-error: true
         env:
           GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          SHEETS_RETENTION_DAYS: '450'
+        run: |
+          python -m jobs.backup_margin_sheets --input /tmp/today_margin.csv
+
+      # Step 3: 独立処理（機関空売りSheets更新／信用残の結果に依存せず必ず実行）
+      - name: Update institutional short selling data
+        if: ${{ always() && inputs.dry_run != true && inputs.dry_run != 'true' }}
+        env:
+          GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           SHORT_SPREADSHEET_ID: ${{ secrets.SHORT_SPREADSHEET_ID }}
         run: |
-          python update_data.py
-          python update_short_data.py
+          python -m jobs.update_short
