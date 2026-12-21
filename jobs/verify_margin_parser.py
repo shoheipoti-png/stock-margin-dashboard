@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pdfplumber
 
-# リポジトリルートをパスへ追加（既存 update_data.py を無改変で参照するため）
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -71,9 +70,11 @@ def main():
     result = parse_margin_pdf(pdf_bytes)
     records = result.records
     total = len(records)
-    print(f"[基本情報] 基準日: {result.report_date} / 抽出銘柄数: {total:,} 件")
+    print(
+        f"[基本情報] 基準日: {result.report_date} / 抽出銘柄数: {total:,} 件 "
+        f"/ 実測行間(median_dy): {result.diagnostics['median_dy']}pt"
+    )
 
-    # 自動キャリブレーション結果（各列の右端 x1 の実測統計）
     print("\n--- [参考] 自動キャリブレーションされた各列の右端座標 (x1) ---")
     for k, st in result.col_x1_stats.items():
         print(
@@ -110,11 +111,21 @@ def main():
     # 3. 金額行ペアリング率 & コード照合
     print("\n--- [検証2] 金額 (Val.) 行ペアリング精度 ---")
     paired_cnt = sum(1 for r in records.values() if r.val_paired)
+    fb_cnt = result.diagnostics["fallback_paired_count"]
     unpaired = result.diagnostics["unpaired_codes"]
     code_mm = result.diagnostics["val_code_mismatch_codes"]
-    print(f"  ペアリング成功: {paired_cnt:,} / {total:,} 件 ({paired_cnt / max(total, 1) * 100:.2f}%)")
+    print(
+        f"  ペアリング成功: {paired_cnt:,} / {total:,} 件 "
+        f"({paired_cnt / max(total, 1) * 100:.2f}%) [うち行間フォールバック救済: {fb_cnt} 件]"
+    )
     print(f"  未ペアリング  : {len(unpaired)} 件 {unpaired[:10]}")
     print(f"  コード不一致  : {len(code_mm)} 件 {code_mm[:10]}")
+    for dbg in result.diagnostics["unpaired_debug"]:
+        print(
+            f"    未ペア詳細 [{dbg['code']}] p.{dbg['page']} "
+            f"y_shs={dbg['y_shs']} next_y={dbg['next_y_shs']}"
+        )
+        print(f"      周辺ワード(text, x0, x1, dy): {dbg['words']}")
 
     # 4. 数学的整合性（修復前の生抽出値で評価）
     print("\n--- [検証3] 内訳整合性（合計 == 一般 + 制度） ---")
@@ -184,7 +195,7 @@ def main():
     print(f"  極端単価警告 (<1円 または >50万円): {len(extreme_price_alerts)} 件 {extreme_price_alerts[:10]}")
     print(f"  同一銘柄内の区分間3倍以上乖離     : {len(cross_ratio_alerts)} 件 {cross_ratio_alerts[:10]}")
 
-    # 7. 代表銘柄の検算テーブル出力（目視確認用）
+    # 7. 代表銘柄の検算テーブル出力
     print("\n--- [検証6] 主要銘柄 検算テーブル（PDFとの目視照合用） ---")
     for code in SAMPLE_CHECK_CODES:
         if code not in records:
@@ -207,7 +218,6 @@ def main():
             f"| 一般={fmt_price(pb_gen)} / 制度={fmt_price(pb_std)}"
         )
 
-    # 本番用バリデーション関数の通過チェック
     print("\n--- [最終判定] 本番バリデーション実行 ---")
     validate_margin_parse_result(result)
     print("OK: 本番バリデーションを通過しました。")
