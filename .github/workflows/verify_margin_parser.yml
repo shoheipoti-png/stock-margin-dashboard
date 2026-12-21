@@ -1,0 +1,25 @@
+name: Verify Margin Parser (Phase 1-A)
+
+on:
+  workflow_dispatch: # 手動実行専用（既存処理への影響ゼロ）
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install batch dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-batch.txt
+
+      - name: Run non-destructive parser verification
+        run: |
+          python -m jobs.verify_margin_parser
