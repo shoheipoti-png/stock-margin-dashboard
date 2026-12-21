@@ -6,7 +6,8 @@ JPX 銘柄別信用取引残高PDF（_mtall.pdf）パーサー
 1. 実績ある既存パーサーの銘柄特定・ETF除外・株数抽出ロジックを完全継承。
 2. 金額（Val.）行は桁数増加で左方向へ伸びるため、既存株数抽出で実測した
    各列の右端座標（x1）の中央値を自動キャリブレーションして抽出する。
-3. 自己修復前の生データ整合性と、株数⇔金額の論理整合性を検証可能にする。
+3. 左隣ISINとの近接結合で Val. アンカーが隠れた場合も、実測行間（median_dy）で
+   安全にフォールバック抽出し、検証可能にする。
 """
 import datetime
 import io
@@ -62,6 +63,7 @@ class MarginRowRecord:
     # 検証用メタ情報
     page_num: int = 0
     val_paired: bool = False
+    val_paired_by_fallback: bool = False
     raw_shs_mismatch: bool = False
     raw_val_mismatch: bool = False
     val_code_mismatch: bool = False
@@ -124,10 +126,8 @@ def _dedupe_anchors_by_y(anchors: List[dict], y_merge_tol: float = 3.0) -> List[
 def _identify_code_and_name(row_words: List[dict]) -> Tuple[Optional[str], str]:
     """
     既存 update_data.py と同一の銘柄コード特定・ETF除外ロジック
+    （1365等の他ETFが「日経平均レバ」に一時マッチするノイズのみ防止）
     """
-    if any("日経平均レバ" in w["text"] for w in row_words):
-        return "1570", "日経平均レバ"
-
     code = None
     raw_name = ""
     for w in sorted(row_words, key=lambda x: x["x0"]):
@@ -136,9 +136,15 @@ def _identify_code_and_name(row_words: List[dict]) -> Tuple[Optional[str], str]:
         if x0 < 130.0:
             raw_name += t
         elif 165.0 <= x0 < 195.0 and not code:
-            m = re.match(r"^([0-9A-Za-z]{4})[0A-Za-z]?$", t)
+            m = re.match(r"^([0-9]{3}[0-9A-Za-z])[0A-Za-z]?$", t)
             if m:
                 code = m.group(1).upper()
+
+    # 日経レバ（1570）はETF除外対象から例外保持
+    if code == "1570":
+        return "1570", raw_name or "日経平均レバ"
+    if not code and any("日経平均レバ" in w["text"] for w in row_words) and "iFree" not in raw_name:
+        return "1570", "日経平均レバ"
 
     if not code:
         return None, ""
@@ -147,15 +153,23 @@ def _identify_code_and_name(row_words: List[dict]) -> Tuple[Optional[str], str]:
     return code, raw_name
 
 
-def _extract_code_in_val_row(row_words: List[dict]) -> Optional[str]:
-    """金額行のコード列（165 <= x0 < 195）に印字されたコードを取得（照合用）"""
+def _extract_code_in_val_row(row_words: List[dict], expected_code: str) -> Optional[str]:
+    """
+    金額行のコード列（165 <= x0 < 195）に印字された証券コードのみを取得（照合用）
+    - 先頭3桁数字に限定することで、長い英語銘柄名（NETN, INDE等）の誤認を防止
+    """
+    found_codes: List[str] = []
     for w in sorted(row_words, key=lambda x: x["x0"]):
         x0 = w["x0"]
         if 165.0 <= x0 < 195.0:
-            m = re.match(r"^([0-9A-Za-z]{4})[0A-Za-z]?$", w["text"].strip())
+            m = re.match(r"^([0-9]{3}[0-9A-Za-z])[0A-Za-z]?$", w["text"].strip())
             if m:
-                return m.group(1).upper()
-    return None
+                found_codes.append(m.group(1).upper())
+    if not found_codes:
+        return None
+    if expected_code in found_codes:
+        return expected_code
+    return found_codes[0]
 
 
 def _extract_shs_cell(row_words: List[dict], x_start: float, x_end: float) -> Tuple[int, Optional[float]]:
@@ -171,11 +185,12 @@ def _extract_shs_cell(row_words: List[dict], x_start: float, x_end: float) -> Tu
     return 0, None
 
 
-def _extract_val_cell_by_x1(row_words: List[dict], target_x1: float, tol: float = 6.5) -> int:
+def _extract_val_cell_by_x1(row_words: List[dict], target_x1: float, tol: float = 5.0) -> Tuple[int, bool]:
     """
     右揃え基準座標 target_x1 による金額セル抽出
-    - 桁数が14桁まで左に伸びても右端 x1 は固定される性質を利用
+    - 桁数が14桁まで左に伸びても右端 x1 は固定される性質を利用（実測stdev=0.001pt）
     - 記号（%, ▲, -, *）付きの前日比・上場比ワードは除外
+    - 万一左隣の 'Val.' 等と接触結合した場合も末尾の純粋数値部分のみを安全に抽出
     """
     candidates: List[Tuple[float, int]] = []
     for w in row_words:
@@ -184,15 +199,16 @@ def _extract_val_cell_by_x1(row_words: List[dict], target_x1: float, tol: float 
             t = w["text"].strip()
             if "%" in t or "▲" in t or "-" in t or "*" in t:
                 continue
-            # 純粋な数値（カンマ区切り）のみ許容
-            if not re.match(r"^[0-9,]+$", t):
+            # 左隣のラベル（Val. / 金額）と接触結合していた場合のみ先頭ラベルを剥がす
+            t_cleaned = re.sub(r"^(?:金額|Val\.?)+", "", t).strip()
+            if not re.match(r"^[0-9,]+$", t_cleaned):
                 continue
-            candidates.append((dist, clean_int(t)))
+            candidates.append((dist, clean_int(t_cleaned)))
 
     if not candidates:
-        return 0
+        return 0, False
     candidates.sort(key=lambda item: item[0])
-    return candidates[0][1]
+    return candidates[0][1], True
 
 
 def _repair_totals(tot: int, gen: int, std: int) -> Tuple[int, bool]:
@@ -230,9 +246,12 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
                 w for w in words
                 if ("株数" in w["text"] or "Shs" in w["text"]) and 215.0 <= w["x0"] <= 260.0
             ]
+            # 左隣ISINとの近接結合にも対応できるよう x0 下限を 175.0 まで広げ、x1 上限で限定
             raw_val_anchors = [
                 w for w in words
-                if ("金額" in w["text"] or "Val" in w["text"]) and 215.0 <= w["x0"] <= 260.0
+                if ("金額" in w["text"] or "Val" in w["text"])
+                and 175.0 <= w["x0"] <= 265.0
+                and w["x1"] <= 280.0
             ]
 
             shs_anchors = _dedupe_anchors_by_y(raw_shs_anchors)
@@ -299,7 +318,6 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
                 "count": len(samples),
             }
         else:
-            # 万一全ページで非ゼロ値が0件だった場合のフォールバック
             fallback_x1 = SHS_COL_BOUNDS[k][1] - 2.0
             col_right_x1[k] = fallback_x1
             col_x1_stats[k] = {
@@ -310,25 +328,57 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
                 "count": 0,
             }
 
+    # 全ページ実測の「株数行 → 金額行」Y間隔（dy）の中央値を算出（フォールバック用）
+    dy_samples: List[float] = []
+    for cache_idx, _, y_shs, next_y_shs, _, _, _, _ in shs_stage_rows:
+        _, _, _, val_anchors = page_cache[cache_idx]
+        for va in val_anchors:
+            y_val = (va["top"] + va["bottom"]) / 2.0
+            dy = y_val - y_shs
+            if 0.5 < dy <= 22.0 and y_val < (next_y_shs - 1.0):
+                dy_samples.append(dy)
+                break
+    median_dy = float(statistics.median(dy_samples)) if dy_samples else 10.0
+
     # Pass 2: キャリブレーション済み x1 を使って、直下の金額（Val.）行をペアリング抽出
     records: Dict[str, MarginRowRecord] = {}
     unpaired_codes: List[str] = []
+    unpaired_debug: List[dict] = []
     val_code_mismatch_codes: List[str] = []
     logic_error_samples: List[dict] = []
 
     for cache_idx, page_num, y_shs, next_y_shs, code, raw_name, shs_vals, raw_shs_mm in shs_stage_rows:
         _, words, _, val_anchors = page_cache[cache_idx]
 
-        # 直下の Val. アンカーを探索（次の Shs. アンカーより上に限定）
-        best_val_anchor = None
+        # 1) まずは Val. アンカーによる通常ペアリング
+        best_y_val: Optional[float] = None
         best_dy = 999.0
+        used_fallback = False
+
         for va in val_anchors:
             y_val = (va["top"] + va["bottom"]) / 2.0
             dy = y_val - y_shs
-            if 0.5 < dy <= 20.0 and y_val < (next_y_shs - 1.0):
+            if 0.5 < dy <= 22.0 and y_val < (next_y_shs - 1.0):
                 if dy < best_dy:
                     best_dy = dy
-                    best_val_anchor = va
+                    best_y_val = y_val
+
+        # 2) アンカーが見つからない場合、実測 median_dy の行をフォールバック探索
+        if best_y_val is None:
+            cand_y = y_shs + median_dy
+            if cand_y < (next_y_shs - 1.0):
+                cand_words = [
+                    w for w in words
+                    if abs(((w["top"] + w["bottom"]) / 2.0) - cand_y) <= 3.5
+                ]
+                # 右端 x1 に一致する数値ワードが1つ以上あれば金額行と確定
+                matched_any = any(
+                    _extract_val_cell_by_x1(cand_words, col_right_x1[k])[1]
+                    for k in COL_KEYS
+                )
+                if matched_any:
+                    best_y_val = cand_y
+                    used_fallback = True
 
         rec = MarginRowRecord(
             date=report_date,
@@ -344,20 +394,19 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
             raw_shs_mismatch=raw_shs_mm,
         )
 
-        if best_val_anchor is not None:
-            y_val = (best_val_anchor["top"] + best_val_anchor["bottom"]) / 2.0
+        if best_y_val is not None:
             val_row_words = [
                 w for w in words
-                if abs(((w["top"] + w["bottom"]) / 2.0) - y_val) <= 4.0
+                if abs(((w["top"] + w["bottom"]) / 2.0) - best_y_val) <= 4.0
             ]
 
-            val_code = _extract_code_in_val_row(val_row_words)
+            val_code = _extract_code_in_val_row(val_row_words, code)
             if val_code and val_code != code:
                 rec.val_code_mismatch = True
                 val_code_mismatch_codes.append(f"{code}!={val_code}(p.{page_num})")
             else:
                 raw_vals = {
-                    k: _extract_val_cell_by_x1(val_row_words, col_right_x1[k])
+                    k: _extract_val_cell_by_x1(val_row_words, col_right_x1[k])[0]
                     for k in COL_KEYS
                 }
                 rep_sell_v, sell_v_mm = _repair_totals(
@@ -368,6 +417,7 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
                 )
 
                 rec.val_paired = True
+                rec.val_paired_by_fallback = used_fallback
                 rec.sell_tot_val = rep_sell_v
                 rec.sell_gen_val = raw_vals["sell_gen"]
                 rec.sell_std_val = raw_vals["sell_std"]
@@ -376,7 +426,7 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
                 rec.buy_std_val = raw_vals["buy_std"]
                 rec.raw_val_mismatch = sell_v_mm or buy_v_mm
 
-                # 株数 > 0 なのに 金額 == 0（または逆）の異常検出用にサンプル収集
+                # 株数⇔金額の論理矛盾サンプル収集
                 pairs = [
                     ("sell_tot", rec.sell_tot_shs, rec.sell_tot_val),
                     ("sell_gen", rec.sell_gen_shs, rec.sell_gen_val),
@@ -397,16 +447,38 @@ def parse_margin_pdf(pdf_bytes: bytes) -> MarginParseResult:
                                 "val_words": [
                                     (w["text"], round(w["x0"], 1), round(w["x1"], 1))
                                     for w in sorted(val_row_words, key=lambda x: x["x0"])
-                                    if w["x0"] >= 210.0
+                                    if w["x0"] >= 180.0
                                 ],
                             })
         else:
             unpaired_codes.append(f"{code}(p.{page_num})")
+            if len(unpaired_debug) < 5:
+                around_words = [
+                    (
+                        w["text"],
+                        round(w["x0"], 1),
+                        round(w["x1"], 1),
+                        round((w["top"] + w["bottom"]) / 2.0 - y_shs, 1),
+                    )
+                    for w in sorted(words, key=lambda x: (x["top"], x["x0"]))
+                    if -2.0 <= ((w["top"] + w["bottom"]) / 2.0 - y_shs) <= 24.0
+                    and w["x0"] >= 160.0
+                ]
+                unpaired_debug.append({
+                    "code": code,
+                    "page": page_num,
+                    "y_shs": round(y_shs, 1),
+                    "next_y_shs": round(next_y_shs, 1),
+                    "words": around_words[:25],
+                })
 
         records[code] = rec
 
     diagnostics = {
+        "median_dy": round(median_dy, 2),
+        "fallback_paired_count": sum(1 for r in records.values() if r.val_paired_by_fallback),
         "unpaired_codes": unpaired_codes,
+        "unpaired_debug": unpaired_debug,
         "val_code_mismatch_codes": val_code_mismatch_codes,
         "logic_error_samples": logic_error_samples,
     }
@@ -431,8 +503,8 @@ def validate_margin_parse_result(result: MarginParseResult) -> None:
     # 1. ペアリング率
     paired_count = sum(1 for r in records.values() if r.val_paired)
     paired_rate = (paired_count / total_count) * 100.0
-    if paired_rate < 98.0:
-        raise ValueError(f"金額行ペアリング率が低すぎます ({paired_rate:.2f}% < 98.0%)")
+    if paired_rate < 99.0:
+        raise ValueError(f"金額行ペアリング率が低すぎます ({paired_rate:.2f}% < 99.0%)")
 
     # 2. アンカー銘柄検証（株数＋金額＋妥当な平均単価）
     for acode in ANCHOR_CODES:
