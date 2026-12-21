@@ -112,11 +112,13 @@ def main():
     print("\n--- [検証2] 金額 (Val.) 行ペアリング精度 ---")
     paired_cnt = sum(1 for r in records.values() if r.val_paired)
     fb_cnt = result.diagnostics["fallback_paired_count"]
+    cp_cnt = result.diagnostics["cross_page_paired_count"]
     unpaired = result.diagnostics["unpaired_codes"]
     code_mm = result.diagnostics["val_code_mismatch_codes"]
     print(
         f"  ペアリング成功: {paired_cnt:,} / {total:,} 件 "
-        f"({paired_cnt / max(total, 1) * 100:.2f}%) [うち行間フォールバック救済: {fb_cnt} 件]"
+        f"({paired_cnt / max(total, 1) * 100:.2f}%) "
+        f"[改ページ跨ぎ救済: {cp_cnt} 件 / 行間フォールバック: {fb_cnt} 件]"
     )
     print(f"  未ペアリング  : {len(unpaired)} 件 {unpaired[:10]}")
     print(f"  コード不一致  : {len(code_mm)} 件 {code_mm[:10]}")
@@ -141,6 +143,8 @@ def main():
     print(f"  株数・生抽出不一致: {raw_shs_mm} / {total:,} 件 ({raw_shs_mm / max(total, 1) * 100:.2f}%)")
     print(f"  金額・生抽出不一致: {raw_val_mm} / {paired_cnt:,} 件 ({raw_val_mm / max(paired_cnt, 1) * 100:.2f}%)")
     print(f"  金額・修復後不一致: {post_val_mm} / {paired_cnt:,} 件")
+    for s in result.diagnostics["raw_val_mismatch_samples"]:
+        print(f"    生金額不一致例 [{s['code']}] p.{s['page']} raw={s['raw']}")
 
     # 5. 株数⇔金額の論理矛盾スキャン
     print("\n--- [検証4] 株数⇔金額の論理矛盾（取りこぼし・誤読検知） ---")
