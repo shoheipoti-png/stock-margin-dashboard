@@ -1,6 +1,6 @@
 """
 views/table_view.py
-需給統合HTMLテーブル（個人信用セルは金額データがある日のみ平均単価＆含み損益率を4行コンパクト表示）
+需給統合HTMLテーブル（個人信用を「残高（株数）」2列と「平均取得単価（円・含み損益率）」2列に分離）
 """
 import datetime
 
@@ -118,56 +118,69 @@ def format_pnl_pct(avg_price, close_price, side: str) -> tuple:
         return "", "#666666"
 
 
-def _build_margin_cell_html(
-    tot_shs,
-    diff_shs,
-    gen_shs,
-    std_shs,
-    avg_tot,
-    avg_gen,
-    avg_std,
-    close_val,
-    side: str,
-) -> str:
+def _format_pnl_badge(avg_price, close_price, side: str) -> tuple:
+    pnl_str, pnl_col = format_pnl_pct(avg_price, close_price, side)
+    if not pnl_str:
+        return "", "#666666", "transparent"
+    if pnl_col == "#d32f2f":
+        return pnl_str, pnl_col, "#ffebee"
+    if pnl_col == "#1976d2":
+        return pnl_str, pnl_col, "#e3f2fd"
+    return pnl_str, pnl_col, "#f0f2f6"
+
+
+def _build_margin_shares_cell_html(tot_shs, diff_shs, gen_shs, std_shs) -> str:
+    if tot_shs is None and gen_shs is None and std_shs is None:
+        return '<div style="color:#888888 !important;">-</div>'
+
     tot_str = smart_format(tot_shs)
     chg_str, chg_col, chg_bg = format_change(diff_shs)
     gen_str = smart_format(gen_shs)
     std_str = smart_format(std_shs)
 
-    has_any_avg = (avg_tot is not None) or (avg_gen is not None) or (avg_std is not None)
-    if not has_any_avg:
-        return (
-            f'<div style="font-weight:bold;font-size:1.0em;color:#1a1a1a !important;">{tot_str}</div>'
-            f'<div style="color:{chg_col} !important;background-color:{chg_bg} !important;font-size:0.82em;padding:1px 4px;margin:2px 0;border-radius:2px;display:inline-block;">{chg_str}</div>'
-            f'<div style="color:#666666 !important;font-size:0.75em;white-space:nowrap;">般: {gen_str} / 制: {std_str}</div>'
-        )
-
-    avg_tot_html = (
-        f' <span style="font-size:0.85em;color:#37474f !important;font-weight:600;">@{format_unit_price(avg_tot)}</span>'
-        if avg_tot is not None
-        else ""
+    return (
+        f'<div style="font-weight:bold;font-size:0.98em;color:#1a1a1a !important;white-space:nowrap;">{tot_str}</div>'
+        f'<div style="margin:2px 0;white-space:nowrap;">'
+        f'<span style="color:{chg_col} !important;background-color:{chg_bg} !important;'
+        f'font-size:0.80em;padding:1px 4px;border-radius:2px;display:inline-block;">{chg_str}</span>'
+        f'</div>'
+        f'<div style="color:#555555 !important;font-size:0.80em;white-space:nowrap;">般: {gen_str}</div>'
+        f'<div style="color:#555555 !important;font-size:0.80em;white-space:nowrap;">制: {std_str}</div>'
     )
-    pnl_str, pnl_col = format_pnl_pct(avg_tot, close_val, side)
+
+
+def _build_margin_avg_cell_html(avg_tot, avg_gen, avg_std, close_val, side: str) -> str:
+    tot_price_str = format_unit_price(avg_tot, with_yen=True)
+    gen_price_str = format_unit_price(avg_gen, with_yen=False)
+    std_price_str = format_unit_price(avg_std, with_yen=False)
+
+    if not tot_price_str and not gen_price_str and not std_price_str:
+        return '<div style="color:#888888 !important;">-</div>'
+
+    tot_display = tot_price_str if tot_price_str else "-"
+    pnl_str, pnl_col, pnl_bg = _format_pnl_badge(avg_tot, close_val, side)
     pnl_title = (
         "買い方の含み損益率: (終値-平均単価)÷平均単価"
         if side == "buy"
         else "売り方の含み損益率: (平均単価-終値)÷平均単価"
     )
-    pnl_html = (
-        f' <span style="color:{pnl_col} !important;font-size:0.76em;font-weight:600;" title="{pnl_title}">({pnl_str})</span>'
-        if pnl_str
-        else ""
-    )
-    gen_avg_txt = f" (@{format_unit_price(avg_gen, with_yen=False)})" if avg_gen is not None else ""
-    std_avg_txt = f" (@{format_unit_price(avg_std, with_yen=False)})" if avg_std is not None else ""
+    if pnl_str:
+        pnl_html = (
+            f'<span style="color:{pnl_col} !important;background-color:{pnl_bg} !important;'
+            f'font-size:0.80em;font-weight:600;padding:1px 4px;border-radius:2px;display:inline-block;" '
+            f'title="{pnl_title}">{pnl_str}</span>'
+        )
+    else:
+        pnl_html = '<span style="color:#999999 !important;font-size:0.80em;">-</span>'
+
+    gen_display = gen_price_str if gen_price_str else "-"
+    std_display = std_price_str if std_price_str else "-"
 
     return (
-        f'<div style="font-weight:bold;font-size:0.95em;color:#1a1a1a !important;white-space:nowrap;">{tot_str}{avg_tot_html}</div>'
-        f'<div style="margin:2px 0;white-space:nowrap;">'
-        f'<span style="color:{chg_col} !important;background-color:{chg_bg} !important;font-size:0.8em;padding:1px 4px;border-radius:2px;">{chg_str}</span>'
-        f'{pnl_html}</div>'
-        f'<div style="color:#555555 !important;font-size:0.73em;white-space:nowrap;">般: {gen_str}{gen_avg_txt}</div>'
-        f'<div style="color:#555555 !important;font-size:0.73em;white-space:nowrap;">制: {std_str}{std_avg_txt}</div>'
+        f'<div style="font-weight:bold;font-size:0.96em;color:#1a1a1a !important;white-space:nowrap;">{tot_display}</div>'
+        f'<div style="margin:2px 0;white-space:nowrap;">{pnl_html}</div>'
+        f'<div style="color:#555555 !important;font-size:0.80em;white-space:nowrap;">般: {gen_display}</div>'
+        f'<div style="color:#555555 !important;font-size:0.80em;white-space:nowrap;">制: {std_display}</div>'
     )
 
 
@@ -205,7 +218,8 @@ def render_main_table_html(model: SupplyDemandModel) -> str:
     header_tr1 += (
         '<th rowspan="2" style="border: 1px solid #444; padding: 8px; text-align: center; width: 7%; color: #ffffff !important;">全増減<br>(合計)</th>'
         '<th rowspan="2" style="border: 1px solid #444; padding: 8px; text-align: center; width: 6%; color: #ffffff !important;">信用倍率</th>'
-        '<th colspan="2" style="border: 1px solid #444; padding: 8px; text-align: center; color: #ffffff !important;" title="%は各建玉の含み損益率（買: (終値-単価)÷単価 / 売: (単価-終値)÷単価）">個人信用 (残高・@平均単価・含み損益率)</th>'
+        '<th colspan="2" style="border: 1px solid #444; border-left: 2px solid #777; padding: 8px 4px; text-align: center; color: #ffffff !important; white-space: nowrap;">個人信用残 (株数)</th>'
+        '<th colspan="2" style="border: 1px solid #444; border-left: 2px solid #777; padding: 8px 4px; text-align: center; color: #ffffff !important; white-space: nowrap;" title="%は各建玉の含み損益率（買: (終値-単価)÷単価 / 売: (単価-終値)÷単価）">平均取得単価 (円・損益%)</th>'
         '</tr>'
     )
 
@@ -214,8 +228,10 @@ def render_main_table_html(model: SupplyDemandModel) -> str:
         short_label = get_short_inst_name(inst)
         header_tr2 += f'<th style="border: 1px solid #555; padding: 6px; text-align: center; color: #ffffff !important;" title="{inst}">{idx}<br>{short_label}</th>'
     header_tr2 += (
-        '<th style="border: 1px solid #555; padding: 6px; text-align: center; width: 14%; color: #ffffff !important;">売</th>'
-        '<th style="border: 1px solid #555; padding: 6px; text-align: center; width: 14%; color: #ffffff !important;">買</th>'
+        '<th style="border: 1px solid #555; border-left: 2px solid #777; padding: 6px 4px; text-align: center; width: 7.5%; color: #ffffff !important;">売</th>'
+        '<th style="border: 1px solid #555; padding: 6px 4px; text-align: center; width: 7.5%; color: #ffffff !important;">買</th>'
+        '<th style="border: 1px solid #555; border-left: 2px solid #777; padding: 6px 4px; text-align: center; width: 6.5%; color: #ffffff !important;">売</th>'
+        '<th style="border: 1px solid #555; padding: 6px 4px; text-align: center; width: 6.5%; color: #ffffff !important;">買</th>'
         '</tr>'
     )
 
@@ -325,7 +341,7 @@ def render_main_table_html(model: SupplyDemandModel) -> str:
         else:
             all_change_html = '<div style="color: #888888 !important;">-</div>'
 
-        # 4. 信用倍率 & 個人信用セル（平均単価・含み損益率対応）
+        # 4. 信用倍率 & 個人信用残（株数） & 平均取得単価（円・含み損益率）
         m_info = model.margin_records.get(d)
         if m_info is not None:
             cur_sell = m_info["cur_sell"]
@@ -343,22 +359,26 @@ def render_main_table_html(model: SupplyDemandModel) -> str:
             else:
                 ratio_str, r_col, r_bg = "-", "#888888", "transparent"
 
-            sell_cell_html = _build_margin_cell_html(
+            sell_shs_html = _build_margin_shares_cell_html(
                 tot_shs=cur_sell,
                 diff_shs=m_info.get("sell_diff"),
                 gen_shs=m_info.get("sell_gen"),
                 std_shs=m_info.get("sell_std"),
+            )
+            buy_shs_html = _build_margin_shares_cell_html(
+                tot_shs=cur_buy,
+                diff_shs=m_info.get("buy_diff"),
+                gen_shs=m_info.get("buy_gen"),
+                std_shs=m_info.get("buy_std"),
+            )
+            sell_avg_html = _build_margin_avg_cell_html(
                 avg_tot=m_info.get("avg_sell_tot"),
                 avg_gen=m_info.get("avg_sell_gen"),
                 avg_std=m_info.get("avg_sell_std"),
                 close_val=close_val,
                 side="sell",
             )
-            buy_cell_html = _build_margin_cell_html(
-                tot_shs=cur_buy,
-                diff_shs=m_info.get("buy_diff"),
-                gen_shs=m_info.get("buy_gen"),
-                std_shs=m_info.get("buy_std"),
+            buy_avg_html = _build_margin_avg_cell_html(
                 avg_tot=m_info.get("avg_buy_tot"),
                 avg_gen=m_info.get("avg_buy_gen"),
                 avg_std=m_info.get("avg_buy_std"),
@@ -367,8 +387,11 @@ def render_main_table_html(model: SupplyDemandModel) -> str:
             )
         else:
             ratio_str, r_col, r_bg = "-", "#888888", "transparent"
-            sell_cell_html = _build_margin_cell_html(None, 0, None, None, None, None, None, close_val, "sell")
-            buy_cell_html = _build_margin_cell_html(None, 0, None, None, None, None, None, close_val, "buy")
+            empty_cell = '<div style="color:#888888 !important;">-</div>'
+            sell_shs_html = empty_cell
+            buy_shs_html = empty_cell
+            sell_avg_html = empty_cell
+            buy_avg_html = empty_cell
 
         margin_ratio_html = (
             f'<div style="font-weight: bold; font-size: 0.92em; color: {r_col} !important; '
@@ -384,8 +407,10 @@ def render_main_table_html(model: SupplyDemandModel) -> str:
             f'{inst_tds}'
             f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; padding: 6px; background-color: #ffffff !important; color: #1a1a1a !important;">{all_change_html}</td>'
             f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; padding: 6px; background-color: #ffffff !important; color: #1a1a1a !important;">{margin_ratio_html}</td>'
-            f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; padding: 6px 8px; background-color: #ffffff !important; color: #1a1a1a !important;">{sell_cell_html}</td>'
-            f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; padding: 6px 8px; background-color: #ffffff !important; color: #1a1a1a !important;">{buy_cell_html}</td>'
+            f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; border-left: 2px solid #b0bec5; padding: 6px 5px; line-height: 1.35; background-color: #ffffff !important; color: #1a1a1a !important;">{sell_shs_html}</td>'
+            f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; padding: 6px 5px; line-height: 1.35; background-color: #ffffff !important; color: #1a1a1a !important;">{buy_shs_html}</td>'
+            f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; border-left: 2px solid #b0bec5; padding: 6px 5px; line-height: 1.35; background-color: #ffffff !important; color: #1a1a1a !important;">{sell_avg_html}</td>'
+            f'<td style="text-align: center; vertical-align: middle; border: 1px solid #ddd; padding: 6px 5px; line-height: 1.35; background-color: #ffffff !important; color: #1a1a1a !important;">{buy_avg_html}</td>'
             '</tr>'
         )
         rows_html.append(row_html)
